@@ -7731,6 +7731,30 @@ def _provider_is_config_declared(provider_id: str, config_obj: dict) -> bool:
         return True
 
 
+def _saved_endpoint_provider_id(config_obj: dict, model_id: str | None = None) -> str:
+    """Id of the model-picker group that lists the saved endpoint (#9591).
+
+    This is the catalog's active provider: ``model.provider`` resolved with
+    ``model.base_url`` and the default model, so ``claude`` is ``anthropic``,
+    ``ollama`` (the Agent aliases it to ``custom``) is ``custom``, and an
+    endpoint on a named record's URL is that record's ``custom:<name>``. The
+    catalog and the Settings save both use it, so the save sees the saved
+    provider exactly as the picker groups it. ``model_id`` defaults to the
+    live catalog's default model. Empty when no provider is saved.
+    """
+    model_cfg = config_obj.get("model")
+    if not isinstance(model_cfg, dict) or not model_cfg.get("provider"):
+        return ""
+    if model_id is None:
+        model_id = model_cfg.get("default") or get_effective_default_model(config_obj)
+    return _resolve_configured_provider_id(
+        model_cfg["provider"],
+        config_obj,
+        base_url=model_cfg.get("base_url", ""),
+        model_id=model_id,
+    )
+
+
 def set_hermes_default_model(model_id: str, provider: str | None = None, advanced: dict | None = None) -> dict:
     """Persist the Hermes default model in config.yaml and reload runtime config."""
     selected_model = str(model_id or "").strip()
@@ -7786,6 +7810,26 @@ def set_hermes_default_model(model_id: str, provider: str | None = None, advance
         persisted_model = str(resolved_model or selected_model).strip()
         persisted_provider = str(requested_provider or resolved_provider or previous_provider or "").strip()
         provider_override_won = bool(requested_provider and requested_provider != str(resolved_provider or "").strip())
+        # The page posts the id of the picker group the model is listed under.
+        # A pick from the group that lists the saved endpoint is not a provider
+        # switch (#9591): it keeps the stored spelling, model.base_url and
+        # model.api_key. Decided on the env-expanded config, as the picker is.
+        expanded_config = _expand_env_vars(config_data)
+        same_provider = persisted_provider == previous_provider
+        if not same_provider:
+            try:
+                saved_group = _saved_endpoint_provider_id(expanded_config)
+                requested_group = _resolve_configured_provider_id(persisted_provider, expanded_config)
+            except Exception:
+                saved_group = requested_group = ""
+            same_provider = bool(saved_group) and (
+                str(saved_group).strip().lower() == str(requested_group).strip().lower()
+            )
+            # Keep the stored spelling only while the picker still lists the
+            # NEW model in that group: on a shared URL a bare ``custom`` picks
+            # its named record by model (#7176).
+            if same_provider and _saved_endpoint_provider_id(expanded_config, persisted_model) == saved_group:
+                persisted_provider = previous_provider
         # Never persist the bogus ``local`` value — see #1384. The auto-detect
         # block in ``_build_available_models_uncached`` was rewriting unknown
         # loopback hosts to ``provider: "local"``, which is not registered and
@@ -7813,7 +7857,7 @@ def set_hermes_default_model(model_id: str, provider: str | None = None, advance
                 str(resolved_base_url).strip().rstrip("/"),
                 normalize=_normalize_base_url_for_compare,
             )
-        elif persisted_provider != previous_provider:
+        elif not same_provider:
             if persisted_provider == "openai":
                 model_cfg["base_url"] = "https://api.openai.com/v1"
             else:
@@ -7824,6 +7868,11 @@ def set_hermes_default_model(model_id: str, provider: str | None = None, advance
                 # stale base_url sent requests to the wrong host (#4728).
                 model_cfg.pop("base_url", None)
 
+        if not same_provider:
+            # The saved api_key override belongs to the previous provider too.
+            # Dropped before the advanced options, so a key sent with this
+            # save still lands.
+            model_cfg.pop("api_key", None)
         _apply_advanced_model_options(model_cfg, advanced)
         if not _main_model_supports_service_tier(persisted_model, persisted_provider):
             model_cfg.pop("service_tier", None)
@@ -8670,9 +8719,7 @@ def _minimal_static_models_catalog() -> dict:
         default_model = get_effective_default_model(cfg)
         if active_provider:
             try:
-                active_provider = _resolve_configured_provider_id(
-                    active_provider, cfg, base_url=cfg_base_url, model_id=default_model
-                )
+                active_provider = _saved_endpoint_provider_id(cfg, default_model)
             except Exception:
                 active_provider = str(active_provider or "").strip() or None
         if not active_provider:
@@ -8736,12 +8783,7 @@ def _static_models_catalog_without_live_probes() -> dict:
         default_model = get_effective_default_model(cfg)
         if active_provider:
             try:
-                active_provider = _resolve_configured_provider_id(
-                    active_provider,
-                    cfg,
-                    base_url=cfg_base_url,
-                    model_id=default_model,
-                )
+                active_provider = _saved_endpoint_provider_id(cfg, default_model)
             except Exception:
                 active_provider = str(active_provider or "").strip() or None
 
@@ -11242,13 +11284,9 @@ def get_available_models(*, prefer_cache: bool = False, force_refresh: bool = Fa
         # providers are first-class provider ids in WebUI routing; accept the
         # user-facing name from config.yaml (``provider: ollama-local``) and
         # route it through the same ``custom:<name>`` slug the picker emits.
+        # The Settings save decides "same provider" with this call (#9591).
         if active_provider:
-            active_provider = _resolve_configured_provider_id(
-                active_provider,
-                cfg,
-                base_url=cfg_base_url,
-                model_id=default_model,
-            )
+            active_provider = _saved_endpoint_provider_id(cfg)
 
         # 2. Read auth store (active_provider fallback + credential_pool inspection)
         auth_store = {}
