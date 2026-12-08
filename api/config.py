@@ -7731,6 +7731,16 @@ def _provider_is_config_declared(provider_id: str, config_obj: dict) -> bool:
         return True
 
 
+# #9591: saved alias spellings whose picker group is the canonical id. A pick
+# from that group keeps the saved provider and its Base URL.
+_BASE_URL_KEEP_ALIAS_PAIRS = frozenset({
+    ("ollama", "custom"),
+    ("vllm", "custom"),
+    ("local", "custom"),
+    ("claude", "anthropic"),
+})
+
+
 def set_hermes_default_model(model_id: str, provider: str | None = None, advanced: dict | None = None) -> dict:
     """Persist the Hermes default model in config.yaml and reload runtime config."""
     selected_model = str(model_id or "").strip()
@@ -7786,6 +7796,34 @@ def set_hermes_default_model(model_id: str, provider: str | None = None, advance
         persisted_model = str(resolved_model or selected_model).strip()
         persisted_provider = str(requested_provider or resolved_provider or previous_provider or "").strip()
         provider_override_won = bool(requested_provider and requested_provider != str(resolved_provider or "").strip())
+        # The page posts the id of the picker group the model is listed under.
+        # The catalog lists these saved alias spellings under their canonical
+        # group (``ollama``/``vllm``/``local`` under ``custom`` when the Agent
+        # aliases them, ``claude`` under ``anthropic``). A pick from that group
+        # is the saved provider, not a switch: keep the stored spelling, so the
+        # save takes the same-provider path below and ``model.base_url`` stays
+        # (#9591). Only these pairs; every other spelling keeps master's path.
+        saved = previous_provider.lower()
+        posted = str(provider or "").strip().lower()
+        if (
+            persisted_provider != previous_provider
+            and (saved, posted) in _BASE_URL_KEEP_ALIAS_PAIRS
+        ):
+            try:
+                # The catalog's call for the configured provider
+                # (_build_available_models_uncached), on the expanded config.
+                expanded_config = _expand_env_vars(config_data)
+                expanded_model_cfg = expanded_config.get("model", {})
+                saved_group = _resolve_configured_provider_id(
+                    expanded_model_cfg.get("provider"),
+                    expanded_config,
+                    base_url=expanded_model_cfg.get("base_url", ""),
+                    model_id=expanded_model_cfg.get("default", "") or get_effective_default_model(expanded_config),
+                )
+            except Exception:
+                saved_group = ""
+            if posted == str(saved_group or "").strip().lower():
+                persisted_provider = previous_provider
         # Never persist the bogus ``local`` value — see #1384. The auto-detect
         # block in ``_build_available_models_uncached`` was rewriting unknown
         # loopback hosts to ``provider: "local"``, which is not registered and
