@@ -39,6 +39,8 @@
 
 ### Fixed
 
+- **Settings: choosing another model from your current provider's group no longer clears a custom Base URL when the provider is saved as `ollama`, `vllm` or `local` (listed under Custom) (#9596, refs #9591).** Before, the save treated a pick from the group the picker lists the saved endpoint under as a provider switch: it stored the group's id and dropped `model.base_url`, so chats went to the provider's default endpoint. Now it keeps the saved spelling and the Base URL for these three exact pairs, and only when the posted group is the one the catalog lists the saved provider under. Every other spelling, and every real switch, takes the same path as before. A provider saved as `claude` (listed under Anthropic) still switches as before; that case is tracked separately in #9591.
+
 - **Docker: `:latest` moves only on stable releases again (#9614, refs #8757).** The release workflow's `docker/metadata-action` step used the action's default `latest=auto`, which adds `latest` to every `type=match` tag. So each `exp-v*` release also moved `:latest` to the newest experimental image, though docs/docker.md documents `:latest` as stable. The step now sets `flavor: latest=false`, so `latest` comes only from the explicit stable rule. Experimental releases publish their version tag and `:experimental`, and stable releases publish their version tag and `:latest`, as before.
 
 - **Cron: Duplicate's paused-copy fallback is safer on older Agents (#9613, follow-up to #9606).**
